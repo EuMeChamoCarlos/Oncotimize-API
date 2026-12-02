@@ -5,9 +5,15 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import br.edu.ufersa.pw.oncotimize.domain.services.PlanejadorAgenda;
 import br.edu.ufersa.pw.oncotimize.domain.services.PlanejadorAgenda.AplicacaoPlanejada;
 import br.edu.ufersa.pw.oncotimize.domain.services.PlanejadorAgenda.Sugestao;
-import br.edu.ufersa.pw.oncotimize.domain.services.SolverFracionamento;
-import br.edu.ufersa.pw.oncotimize.domain.services.SolverFracionamento.Solucao;
-import br.edu.ufersa.pw.oncotimize.domain.services.SolverFracionamento.TipoFrasco;
+import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.LinhaDeBase;
+import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento;
+import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Apresentacao;
+import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Catalogo;
+import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Dose;
+import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Instancia;
+import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Plano;
+import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloGe;
+import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloSilva;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
@@ -15,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -25,12 +32,14 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /**
  * Experimentos da seção 4 do artigo: simulação calibrada pela rotina da LMECC. Não faz parte da suíte —
  * só roda com {@code .\mvnw.cmd test -Dtest=SimulacaoExperimentosTest -Dexperimentos=true} e grava CSV em
- * {@code target/experimentos}. Sem banco: usa direto o solver e o planejador do domínio.
+ * {@code target/experimentos}. Sem banco: usa direto os modelos e o planejador do domínio. Roda os dois modelos
+ * (Gê e Silva) sobre os mesmos dias sorteados; {@code -Dexperimentos.modelo=ge} ou {@code silva} roda só um.
  *
  * <p>Premissas (declaradas no artigo):
  * <ul>
@@ -40,6 +49,9 @@ import org.junit.jupiter.api.Test;
  *   <li>Apresentações e preços: tabela da farmácia (nov. 2026); estoque folgado (não restringe).</li>
  *   <li>Doses: dose por m² dos esquemas usuais × superfície corporal ~ N(1,70; 0,18) limitada a [1,30; 2,30];
  *       carboplatina pela fórmula de Calvert, AUC 5, com taxa de filtração ~ N(90; 25) limitada a [30; 125].</li>
+ *   <li>Horário: cada protocolo tem um horário sorteado entre 7h e 18h45, de 15 em 15 min, o mesmo em todas as
+ *       aplicações. Estabilidade após a abertura (h): tabela da farmácia (17/11/2026). Só o
+ *       modelo de Silva usa os dois.</li>
  * </ul>
  */
 class SimulacaoExperimentosTest {
@@ -49,23 +61,45 @@ class SimulacaoExperimentosTest {
 
     // ---------------------------------------------------------------- medicamentos e frascos (tabela da farmácia)
     private enum Med {
-        PACLITAXEL(List.of(new TipoFrasco(300, 79.89, 1000))),
-        CARBOPLATINA(List.of(new TipoFrasco(450, 208.13, 1000))),
-        CICLOFOSFAMIDA(List.of(new TipoFrasco(1000, 108.00, 1000))),
-        DOXORRUBICINA(List.of(new TipoFrasco(50, 41.70, 1000))),
-        METOTREXATO(List.of(new TipoFrasco(50, 16.02, 1000), new TipoFrasco(1000, 56.40, 1000)));
+        PACLITAXEL(27, new Apresentacao(300, 79.89, 1000)),
+        CARBOPLATINA(8, new Apresentacao(450, 208.13, 1000)),
+        CICLOFOSFAMIDA(24, new Apresentacao(1000, 108.00, 1000)),
+        DOXORRUBICINA(48, new Apresentacao(50, 41.70, 1000)),
+        METOTREXATO(48, new Apresentacao(50, 16.02, 1000), new Apresentacao(1000, 56.40, 1000));
 
-        final List<TipoFrasco> tipos;
+        final List<Apresentacao> tipos;
+        final Catalogo catalogo;
         final UUID id = UUID.nameUUIDFromBytes(name().getBytes(StandardCharsets.UTF_8));
 
-        Med(List<TipoFrasco> tipos) {
-            this.tipos = tipos;
+        Med(double estabilidadeHoras, Apresentacao... tipos) {
+            this.tipos = List.of(tipos);
+            this.catalogo = new Catalogo(this.tipos, estabilidadeHoras);
         }
+    }
 
-        /** Apresentação de menor custo por miligrama (usada pelo compartilhamento sequencial). */
-        TipoFrasco maisBaratoPorMg() {
-            return tipos.stream().min((a, b) -> Double.compare(a.custo() / a.volumeMg(), b.custo() / b.volumeMg())).orElseThrow();
+    /** Os modelos comparados: os dois, ou só o de -Dexperimentos.modelo. */
+    private static List<ModeloFracionamento> modelos() {
+        String so = System.getProperty("experimentos.modelo");
+        List<ModeloFracionamento> m = Stream.<ModeloFracionamento>of(new ModeloGe(), new ModeloSilva())
+                .filter(x -> so == null || x.nome().equals(so)).toList();
+        m.forEach(x -> x.resolver(new Instancia(List.of(Dose.semHorario(100)), Med.PACLITAXEL.catalogo)));  // aquece
+        return m;
+    }
+
+    /** Horário sorteado entre 07:00 e 18:45, de 15 em 15 minutos. */
+    private static LocalTime horario(Random r) {
+        return LocalTime.of(7, 0).plusMinutes(15L * r.nextInt(48));
+    }
+
+    /** {custo, frascos, volume} de uma combinação de frascos inteiros. */
+    private static double[] somar(int[] n, List<Apresentacao> tipos) {
+        double[] t = new double[3];
+        for (int j = 0; j < n.length; j++) {
+            t[0] += n[j] * tipos.get(j).custo();
+            t[1] += n[j];
+            t[2] += n[j] * tipos.get(j).volumeMg();
         }
+        return t;
     }
 
     // ---------------------------------------------------------------- esquemas (calibrados pela Tabela 4 de Gê)
@@ -119,49 +153,47 @@ class SimulacaoExperimentosTest {
     void planoDoDia() throws IOException {
         assumeTrue(Boolean.getBoolean("experimentos"), "experimentos desligados (use -Dexperimentos=true)");
         Files.createDirectories(SAIDA);
-        SolverFracionamento.resolver(List.of(100.0), Med.PACLITAXEL.tipos);  // aquece a biblioteca nativa
+        List<ModeloFracionamento> modelos = modelos();
         try (PrintWriter csv = new PrintWriter(Files.newBufferedWriter(SAIDA.resolve("e1_plano_do_dia.csv")))) {
-            csv.println("volume,dia,medicamento,pacientes,dose_total_mg,sem_custo,sem_frascos,sem_sobra_mg,"
+            csv.println("modelo,volume,dia,medicamento,pacientes,dose_total_mg,sem_custo,sem_frascos,sem_sobra_mg,"
                     + "seq_custo,seq_frascos,seq_sobra_mg,oti_custo,oti_frascos,oti_sobra_mg,oti_otima,oti_ms");
             for (int volume : new int[] {70, 135, 150}) {
                 Random r = new Random(SEMENTE + volume);
                 for (int dia = 1; dia <= 30; dia++) {
-                    Map<Med, List<Double>> doses = new LinkedHashMap<>();
+                    Map<Med, List<Dose>> doses = new LinkedHashMap<>();
                     for (Esquema e : Esquema.values()) {
                         int n = poisson(e.porDia(volume), r);
                         for (int k = 0; k < n; k++) {
-                            e.doses(r).forEach((m, d) -> doses.computeIfAbsent(m, x -> new ArrayList<>()).add(d));
+                            LocalTime h = horario(r);
+                            e.doses(r).forEach((m, d) -> doses.computeIfAbsent(m, x -> new ArrayList<>()).add(new Dose(d, h)));
                         }
                     }
                     for (Med m : Med.values()) {
-                        List<Double> d = doses.getOrDefault(m, List.of());
+                        List<Dose> d = doses.getOrDefault(m, List.of());
                         if (d.isEmpty()) {
                             continue;
                         }
-                        double total = d.stream().mapToDouble(Double::doubleValue).sum();
-                        // sem compartilhamento: cada paciente com a melhor combinação só para ele
-                        double semCusto = 0, semSobra = 0;
-                        int semFrascos = 0;
-                        for (double di : d) {
-                            Solucao s = SolverFracionamento.resolver(List.of(di), m.tipos);
-                            semCusto += s.custoTotal();
-                            semFrascos += s.abertos().size();
-                            semSobra += s.desperdicioMg();
+                        double total = d.stream().mapToDouble(Dose::doseMg).sum();
+                        // sem compartilhamento (linha de base): cada paciente com a combinação mais barata só para ele
+                        double[] sem = new double[3];
+                        for (Dose di : d) {
+                            double[] c = somar(LinhaDeBase.combinacao(di.doseMg(), m.tipos), m.tipos);
+                            for (int k = 0; k < 3; k++) {
+                                sem[k] += c[k];
+                            }
                         }
                         // compartilhamento sequencial: a combinação de menor custo para a soma das doses do dia, com a
                         // sobra passada de um preparo ao seguinte (o farmacêutico que conhece a dose total do dia)
-                        Solucao seq = SolverFracionamento.resolver(List.of(total), m.tipos);
-                        int seqFrascos = seq.abertos().size();
-                        double seqCusto = seq.custoTotal();
-                        double seqSobra = seq.desperdicioMg();
-                        // Oncotimize
-                        long t0 = System.nanoTime();
-                        Solucao o = SolverFracionamento.resolver(d, m.tipos);
-                        double ms = (System.nanoTime() - t0) / 1e6;
-                        csv.printf(Locale.ROOT, "%d,%d,%s,%d,%.0f,%.2f,%d,%.0f,%.2f,%d,%.0f,%.2f,%d,%.0f,%b,%.2f%n",
-                                volume, dia, m, d.size(), total, semCusto, semFrascos, semSobra,
-                                seqCusto, seqFrascos, seqSobra, o.custoTotal(), o.abertos().size(), o.desperdicioMg(),
-                                o.otima(), ms);
+                        double[] seq = somar(LinhaDeBase.combinacao(total, m.tipos), m.tipos);
+                        for (ModeloFracionamento modelo : modelos) {
+                            long t0 = System.nanoTime();
+                            Plano o = modelo.resolver(new Instancia(d, m.catalogo));
+                            double ms = (System.nanoTime() - t0) / 1e6;
+                            csv.printf(Locale.ROOT, "%s,%d,%d,%s,%d,%.0f,%.2f,%.0f,%.0f,%.2f,%.0f,%.0f,%.2f,%d,%.0f,%b,%.2f%n",
+                                    modelo.nome(), volume, dia, m, d.size(), total, sem[0], sem[1], sem[2] - total,
+                                    seq[0], seq[1], seq[2] - total, o.custoTotal(), o.abertos().size(), o.sobraMg(),
+                                    o.otimo(), ms);
+                        }
                     }
                 }
             }
@@ -173,27 +205,28 @@ class SimulacaoExperimentosTest {
     void agenda() throws IOException {
         assumeTrue(Boolean.getBoolean("experimentos"), "experimentos desligados (use -Dexperimentos=true)");
         Files.createDirectories(SAIDA);
-        SolverFracionamento.resolver(List.of(100.0), Med.PACLITAXEL.tipos);
+        List<ModeloFracionamento> modelos = modelos();
         LocalDate segunda = LocalDate.of(2027, 3, 1);  // semana planejada: 01 a 05/03/2027
         LocalDate sexta = segunda.plusDays(4);
         int volume = Integer.getInteger("experimentos.volume", 135);
         int sementes = Integer.getInteger("experimentos.sementes", 30);
         try (PrintWriter csv = new PrintWriter(Files.newBufferedWriter(SAIDA.resolve("e2_agenda.csv")))) {
-            csv.println("volume,semente,janela,aplicacoes_semana,sugestoes,ms_planejador,nao_apto,aceite,aceitas,"
+            csv.println("modelo,volume,semente,janela,aplicacoes_semana,sugestoes,ms_planejador,nao_apto,aceite,aceitas,"
                     + "custo_base_previsto,custo_previsto,ganho_previsto,custo_base_realizado,custo_realizado,ganho_realizado,"
                     + "frascos_base_realizado,frascos_realizado");
             for (int s = 0; s < sementes; s++) {
                 List<AplicacaoPlanejada> base = gerarAgenda(volume, new Random(SEMENTE * 31 + s), segunda);
+                for (ModeloFracionamento modelo : modelos) {
                 for (int janela : new int[] {1, 2}) {
                     List<AplicacaoPlanejada> apl = comJanela(base, janela, segunda, sexta);
                     long t0 = System.nanoTime();
-                    List<Sugestao> sug = PlanejadorAgenda.planejar(apl, Map.of(), tipos(), segunda, sexta,
+                    List<Sugestao> sug = PlanejadorAgenda.planejar(modelo, apl, Map.of(), catalogos(), segunda, sexta,
                             segunda.minusDays(1), fimDeSemanaFechado(segunda.minusDays(30), sexta.plusDays(30)));
                     double ms = (System.nanoTime() - t0) / 1e6;
                     Map<UUID, LocalDate> movidas = new HashMap<>();
                     sug.forEach(x -> movidas.put(x.aplicacaoId(), x.destino()));
-                    double baseP = custoSemana(apl, Map.of(), Set.of(), segunda, sexta)[0];
-                    double comP = custoSemana(apl, movidas, Set.of(), segunda, sexta)[0];
+                    double baseP = custoSemana(modelo, apl, Map.of(), Set.of(), segunda, sexta)[0];
+                    double comP = custoSemana(modelo, apl, movidas, Set.of(), segunda, sexta)[0];
                     long naSemana = apl.stream().filter(a -> !a.data().isBefore(segunda) && !a.data().isAfter(sexta)).count();
                     for (double naoApto : new double[] {0.0, 0.10, 0.20}) {
                         for (double aceite : new double[] {1.0, 0.5}) {
@@ -213,14 +246,15 @@ class SimulacaoExperimentosTest {
                                     aceitas.put(x.aplicacaoId(), x.destino());
                                 }
                             }
-                            double[] baseR = custoSemana(apl, Map.of(), inaptos, segunda, sexta);
-                            double[] comR = custoSemana(apl, aceitas, inaptos, segunda, sexta);
-                            csv.printf(Locale.ROOT, "%d,%d,%d,%d,%d,%.0f,%.2f,%.1f,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.0f,%.0f%n",
-                                    volume, s, janela, naSemana, sug.size(), ms, naoApto, aceite, aceitas.size(),
+                            double[] baseR = custoSemana(modelo, apl, Map.of(), inaptos, segunda, sexta);
+                            double[] comR = custoSemana(modelo, apl, aceitas, inaptos, segunda, sexta);
+                            csv.printf(Locale.ROOT, "%s,%d,%d,%d,%d,%d,%.0f,%.2f,%.1f,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.0f,%.0f%n",
+                                    modelo.nome(), volume, s, janela, naSemana, sug.size(), ms, naoApto, aceite, aceitas.size(),
                                     baseP, comP, baseP - comP, baseR[0], comR[0], baseR[0] - comR[0], baseR[1], comR[1]);
                         }
                     }
                     csv.flush();
+                }
                 }
             }
         }
@@ -325,6 +359,12 @@ class SimulacaoExperimentosTest {
             sql.printf("WHERE p.codigo_protocolo BETWEEN 'PTC2027-001001' AND 'PTC2027-%06d'%n", seq - 1);
             sql.printf("  AND a.data_prevista BETWEEN DATE '%s' AND DATE '%s'%n", segunda, sexta);
             sql.println("ON CONFLICT DO NOTHING;");
+            sql.println();
+            sql.println("-- Horário previsto, como no seed base: um por protocolo, tirado do código (07:00 a 18:45, de 15 em 15 min).");
+            sql.println("UPDATE aplicacao a");
+            sql.println("SET horario_previsto = TIME '07:00' + (abs(hashtext(p.codigo_protocolo)) % 48) * INTERVAL '15 minutes'");
+            sql.println("FROM protocolo_paciente p");
+            sql.println("WHERE p.id = a.protocolo_id AND a.horario_previsto IS NULL;");
         }
     }
 
@@ -345,6 +385,7 @@ class SimulacaoExperimentosTest {
             for (LocalDate dia : diasDoCiclo) {
                 int n = poisson(e.porDia(volume), r);
                 for (int k = 0; k < n; k++) {
+                    LocalTime h = horario(r);
                     Map<UUID, Double> doses = new LinkedHashMap<>();
                     e.doses(r).forEach((m, v) -> doses.put(m.id, v));
                     UUID protocolo = UUID.nameUUIDFromBytes(("p" + seq).getBytes(StandardCharsets.UTF_8));
@@ -356,7 +397,7 @@ class SimulacaoExperimentosTest {
                     int numero = 1;
                     for (LocalDate d = primeira; !d.isAfter(ate); d = d.plusDays(e.intervalo)) {
                         UUID id = UUID.nameUUIDFromBytes((codigo + "#" + numero).getBytes(StandardCharsets.UTF_8));
-                        out.add(new AplicacaoPlanejada(id, protocolo, codigo, numero++, doses, d, d, d, e.intervaloMinimo, false));
+                        out.add(new AplicacaoPlanejada(id, protocolo, codigo, numero++, doses, d, d, d, e.intervaloMinimo, false, h));
                     }
                 }
             }
@@ -371,15 +412,15 @@ class SimulacaoExperimentosTest {
             boolean naSemana = !a.data().isBefore(seg) && !a.data().isAfter(sex);
             out.add(new AplicacaoPlanejada(a.id(), a.protocoloId(), a.codigoProtocolo(), a.numero(), a.doses(), a.data(),
                     naSemana ? a.data().minusDays(janela) : a.data(), naSemana ? a.data().plusDays(janela) : a.data(),
-                    a.intervaloMinimoDias(), naSemana));
+                    a.intervaloMinimoDias(), naSemana, a.horario()));
         }
         return out;
     }
 
     /** Custo e frascos da semana: soma do ótimo de cada medicamento em cada dia útil. */
-    private static double[] custoSemana(List<AplicacaoPlanejada> apl, Map<UUID, LocalDate> movidas, Set<UUID> inaptos,
-                                        LocalDate seg, LocalDate sex) {
-        Map<LocalDate, Map<UUID, List<Double>>> porDia = new HashMap<>();
+    private static double[] custoSemana(ModeloFracionamento modelo, List<AplicacaoPlanejada> apl, Map<UUID, LocalDate> movidas,
+                                        Set<UUID> inaptos, LocalDate seg, LocalDate sex) {
+        Map<LocalDate, Map<UUID, List<Dose>>> porDia = new HashMap<>();
         for (AplicacaoPlanejada a : apl) {
             if (inaptos.contains(a.id())) {
                 continue;
@@ -388,12 +429,13 @@ class SimulacaoExperimentosTest {
             if (d.isBefore(seg) || d.isAfter(sex)) {
                 continue;  // fins de semana estão fechados: nenhum movimento sai da semana útil
             }
-            a.doses().forEach((m, v) -> porDia.computeIfAbsent(d, x -> new HashMap<>()).computeIfAbsent(m, x -> new ArrayList<>()).add(v));
+            a.doses().forEach((m, v) -> porDia.computeIfAbsent(d, x -> new HashMap<>()).computeIfAbsent(m, x -> new ArrayList<>())
+                    .add(new Dose(v, a.horario())));
         }
         double custo = 0, frascos = 0;
-        for (Map<UUID, List<Double>> dia : porDia.values()) {
-            for (Map.Entry<UUID, List<Double>> e : dia.entrySet()) {
-                Solucao s = SolverFracionamento.resolver(e.getValue(), tipos().get(e.getKey()));
+        for (Map<UUID, List<Dose>> dia : porDia.values()) {
+            for (Map.Entry<UUID, List<Dose>> e : dia.entrySet()) {
+                Plano s = modelo.resolver(new Instancia(e.getValue(), catalogos().get(e.getKey())));
                 custo += s.custoTotal();
                 frascos += s.abertos().size();
             }
@@ -401,10 +443,10 @@ class SimulacaoExperimentosTest {
         return new double[] {custo, frascos};
     }
 
-    private static Map<UUID, List<TipoFrasco>> tipos() {
-        Map<UUID, List<TipoFrasco>> t = new HashMap<>();
+    private static Map<UUID, Catalogo> catalogos() {
+        Map<UUID, Catalogo> t = new HashMap<>();
         for (Med m : Med.values()) {
-            t.put(m.id, m.tipos);
+            t.put(m.id, m.catalogo);
         }
         return t;
     }

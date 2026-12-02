@@ -2206,3 +2206,9 @@ JOIN protocolo_medicamento pm ON pm.protocolo_id = p.id
 WHERE p.codigo_protocolo BETWEEN 'PTC2027-001001' AND 'PTC2027-001342'
   AND a.data_prevista BETWEEN DATE '2027-04-12' AND DATE '2027-04-16'
 ON CONFLICT DO NOTHING;
+
+-- Horário previsto, como no seed base: um por protocolo, tirado do código (07:00 a 18:45, de 15 em 15 min).
+UPDATE aplicacao a
+SET horario_previsto = TIME '07:00' + (abs(hashtext(p.codigo_protocolo)) % 48) * INTERVAL '15 minutes'
+FROM protocolo_paciente p
+WHERE p.id = a.protocolo_id AND a.horario_previsto IS NULL;

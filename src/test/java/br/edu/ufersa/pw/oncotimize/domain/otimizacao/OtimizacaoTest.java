@@ -19,7 +19,7 @@ class OtimizacaoTest {
 
     private Otimizacao plano() {
         return new Otimizacao(paclitaxel, LocalDate.of(2027, 3, 1), new BigDecimal("190.0000"), 10.0,
-                new BigDecimal("25.0000"));
+                new BigDecimal("25.0000"), "silva");
     }
 
     @Test

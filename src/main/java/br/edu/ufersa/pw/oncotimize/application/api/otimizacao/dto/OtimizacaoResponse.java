@@ -16,7 +16,7 @@ import java.util.UUID;
  * Resultado de uma instância: custo do modelo vs. cada paciente com seus próprios frascos,
  * os frascos a abrir e quanto de cada frasco vai para cada prescrição.
  */
-public record OtimizacaoResponse(UUID id, UUID medicamentoId, LocalDate data, StatusOtimizacao status,
+public record OtimizacaoResponse(UUID id, UUID medicamentoId, LocalDate data, StatusOtimizacao status, String modelo,
                                  LocalDateTime confirmadaEm,
                                  LocalDateTime recusadaEm, String recusadaPor, String motivoRecusa,
                                  BigDecimal custoOtimizado, BigDecimal custoSemCompartilhamento,
@@ -35,6 +35,7 @@ public record OtimizacaoResponse(UUID id, UUID medicamentoId, LocalDate data, St
                 o.getMedicamento().getId(),
                 o.getDataReferencia(),
                 o.getStatus(),
+                o.getModelo(),
                 o.getConfirmadaEm(),
                 o.getRecusadaEm(),
                 o.getRecusadaPor(),

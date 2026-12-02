@@ -48,6 +48,10 @@ public class Otimizacao {
     @Column(name = "economia_vs_empirico", precision = 19, scale = 4)
     private BigDecimal economiaVsEmpirico;
 
+    /** Modelo de otimização que gerou o plano (ex.: "ge", "silva"). */
+    @Column(length = 30)
+    private String modelo;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
 
@@ -69,12 +73,13 @@ public class Otimizacao {
 
     /** Plano do dia recém-calculado pelo solver: nasce CONCLUIDA, sem alocações. */
     public Otimizacao(Medicamento medicamento, LocalDate dataReferencia, BigDecimal custoTotal,
-                      Double desperdicioMg, BigDecimal economiaVsEmpirico) {
+                      Double desperdicioMg, BigDecimal economiaVsEmpirico, String modelo) {
         this.medicamento = Objects.requireNonNull(medicamento, "medicamento");
         this.dataReferencia = Objects.requireNonNull(dataReferencia, "dataReferencia");
         this.custoTotal = Objects.requireNonNull(custoTotal, "custoTotal");
         this.desperdicioMg = Objects.requireNonNull(desperdicioMg, "desperdicioMg");
         this.economiaVsEmpirico = Objects.requireNonNull(economiaVsEmpirico, "economiaVsEmpirico");
+        this.modelo = Objects.requireNonNull(modelo, "modelo");
     }
 
     /** O agregado cria os próprios filhos: nenhuma alocação existe fora de um plano. */
