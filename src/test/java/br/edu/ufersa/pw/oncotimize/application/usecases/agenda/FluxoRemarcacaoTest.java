@@ -40,9 +40,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Integração com o Postgres local. Paciente não apto em 03/03/2031 (Paclitaxel 175 mg) pode voltar a partir de
- * 10/03; em 12/03 há outro paciente de 260 mg. Frascos 300 mg US$ 190 e 100 mg US$ 70, 30 mg US$ 25.
- * Sozinho, 175 mg custa US$ 140 (2×100); junto com 260 mg, o dia passa de 190 para 310 (300+100+30+30):
- * custo marginal 120, economia 20. @Transactional desfaz tudo; datas em 2031 e códigos 9999.
+ * 10/03; em 12/03 há outro paciente de 225 mg. Frascos 300 mg US$ 190 e 100 mg US$ 70, 30 mg US$ 25. Modelo
+ * ativo: Silva (padrão), sem horário nem estabilidade. Sozinho, 175 mg custa US$ 140 (um 100 inteiro + resto de 75
+ * num 100); 225 mg custa 165 (dois 100 inteiros + resto de 25 num 30). Juntos, os restos 75 + 25 dividem um 100:
+ * o dia passa de 165 para 280, custo marginal 115, economia 25. @Transactional desfaz tudo; datas em 2031 e códigos 9999.
  */
 @SpringBootTest
 @Transactional
@@ -78,7 +79,7 @@ class FluxoRemarcacaoTest {
         frasco(100, 70);
         frasco(30, 25);
         naoApto = protocolo("PTC9999-000040", ORIGEM, 175.0).getAplicacoes().get(0);
-        doGrupo = protocolo("PTC9999-000041", GRUPO, 260.0).getAplicacoes().get(0);
+        doGrupo = protocolo("PTC9999-000041", GRUPO, 225.0).getAplicacoes().get(0);
     }
 
     @Test
@@ -88,7 +89,7 @@ class FluxoRemarcacaoTest {
         assertThat(s.getTipo()).isEqualTo(SugestaoRemarcacao.Tipo.NAO_APTO);
         assertThat(s.getDataOrigem()).isEqualTo(ORIGEM);
         assertThat(s.getDataDestino()).isEqualTo(GRUPO);
-        assertThat(s.getEconomiaEstimada().doubleValue()).isCloseTo(20, within(1e-6));
+        assertThat(s.getEconomiaEstimada().doubleValue()).isCloseTo(25, within(1e-6));
         assertThat(naoApto.getDataAgendada()).isEqualTo(ORIGEM);
 
         aceitarSugestao.executar(s.getId(), "enfermeira@teste", null);
@@ -112,12 +113,12 @@ class FluxoRemarcacaoTest {
         frascosRepository.save(new Frascos(outro, 300.0, 190.0, 20, null));
         frascosRepository.save(new Frascos(outro, 100.0, 70.0, 20, null));
         frascosRepository.save(new Frascos(outro, 30.0, 25.0, 20, null));
-        // X (175 mg) tem janela de ±2 dias; Y (260 mg) fica em 03/03. Separados custam 140 + 190 = 330; juntos, 310.
+        // X (175 mg) tem janela de ±2 dias; Y (225 mg) fica em 03/03. Separados custam 140 + 165 = 305; juntos, 280.
         // Sem a trava, a agenda levaria X de volta a 03/03, o dia em que ele estava inapto.
         Aplicacao x = protocoloRepository.save(ProtocoloPaciente.novo("PTC9999-000046", "TAX", null, ORIGEM, 1, 21, 0, 2, 2,
                 List.of(new MedicamentoNovo(outro, 175.0, "IV", "D1")))).getAplicacoes().get(0);
         protocoloRepository.save(ProtocoloPaciente.novo("PTC9999-000047", "TAX", null, ORIGEM, 1, 21, 0, 0, 0,
-                List.of(new MedicamentoNovo(outro, 260.0, "IV", "D1"))));
+                List.of(new MedicamentoNovo(outro, 225.0, "IV", "D1"))));
 
         SugestaoRemarcacao volta = sugerirRemarcacao.executar(x.getId(), ORIGEM.plusDays(1), "imunidade baixa");
         aceitarSugestao.executar(volta.getId(), "enfermeira@teste", null);
@@ -244,7 +245,7 @@ class FluxoRemarcacaoTest {
 
     @Test
     void planoRecusadoNaoPodeSerConfirmado() {
-        criarPrescricao.executar(new PrescricaoRequest("PRE9999-000041", pac.getId(), 260.0, StatusPrescricao.APTO, GRUPO,
+        criarPrescricao.executar(new PrescricaoRequest("PRE9999-000041", pac.getId(), 225.0, StatusPrescricao.APTO, GRUPO,
                 doGrupo.getId()));
         Otimizacao plano = otimizarDia.executar(pac.getId(), GRUPO);
 

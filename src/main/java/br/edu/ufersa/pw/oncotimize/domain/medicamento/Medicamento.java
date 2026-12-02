@@ -28,6 +28,10 @@ public class Medicamento {
     @Column(name = "codigo_interno", unique = true)
     private String codigoInterno;
 
+    /** Estabilidade após a abertura, em horas (opcional; usada por modelos com janela de tempo, como o TBPP-BUD). */
+    @Column(name = "estabilidade_horas")
+    private Double estabilidadeHoras;
+
     @OneToMany(mappedBy = "medicamento", cascade = CascadeType.ALL)
     private List<Frascos> apresentacoes;
 

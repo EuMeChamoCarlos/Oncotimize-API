@@ -25,6 +25,13 @@ INSERT INTO medicamento (nome, codigo_interno) VALUES
     ('Metotrexato',    'MED006')
 ON CONFLICT DO NOTHING;
 
+-- Estabilidade após a abertura (h), usada só pelo modelo de Silva (TBPP-BUD): tabela da farmácia (Kaio, 17/11/2026),
+-- preparo em cabine classe II B2. Não sobrescreve um valor já informado.
+UPDATE medicamento m SET estabilidade_horas = v.horas
+FROM (VALUES ('Paclitaxel', 27), ('Carboplatina', 8), ('Ciclofosfamida', 24), ('Doxorrubicina', 48), ('Metotrexato', 48))
+    AS v(nome, horas)
+WHERE m.nome = v.nome AND m.estabilidade_horas IS NULL;
+
 -- Apresentações: (medicamento, volume mg, custo R$ = FARMÁCIA, estoque = FICTÍCIO).
 INSERT INTO apresentacao_frasco (medicamento_id, volume_mg, custo, quantidade_estoque)
 SELECT m.id, v.volume, v.custo, v.estoque
@@ -208,3 +215,10 @@ INSERT INTO users (status, auth_id, profile_id, role_id)
 SELECT 'ACTIVE', a.id, p.id, r.id
 FROM a, p, roles r
 WHERE r.name = 'ADMIN';
+
+-- Horário previsto (FICTÍCIO): um por protocolo, entre 07:00 e 18:45, de 15 em 15 min, tirado do código do protocolo
+-- (o mesmo em toda máquina). Só o modelo de Silva usa. Não sobrescreve um horário já informado.
+UPDATE aplicacao a
+SET horario_previsto = TIME '07:00' + (abs(hashtext(p.codigo_protocolo)) % 48) * INTERVAL '15 minutes'
+FROM protocolo_paciente p
+WHERE p.id = a.protocolo_id AND a.horario_previsto IS NULL;

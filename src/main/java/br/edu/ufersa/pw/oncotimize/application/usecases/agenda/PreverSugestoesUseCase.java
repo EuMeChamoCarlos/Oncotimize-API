@@ -5,6 +5,7 @@ import br.edu.ufersa.pw.oncotimize.domain.agenda.SugestaoRemarcacaoRepository;
 import br.edu.ufersa.pw.oncotimize.domain.exception.PeriodoInvalidoException;
 import br.edu.ufersa.pw.oncotimize.domain.exception.RecursoNaoEncontradoException;
 import br.edu.ufersa.pw.oncotimize.domain.frascos.FrascosRepository;
+import br.edu.ufersa.pw.oncotimize.domain.medicamento.Medicamento;
 import br.edu.ufersa.pw.oncotimize.domain.medicamento.MedicamentoRepository;
 import br.edu.ufersa.pw.oncotimize.domain.otimizacao.OtimizacaoRepository;
 import br.edu.ufersa.pw.oncotimize.domain.otimizacao.StatusOtimizacao;
@@ -19,7 +20,10 @@ import br.edu.ufersa.pw.oncotimize.domain.protocolo.StatusAplicacao;
 import br.edu.ufersa.pw.oncotimize.domain.services.PlanejadorAgenda;
 import br.edu.ufersa.pw.oncotimize.domain.services.PlanejadorAgenda.AplicacaoPlanejada;
 import br.edu.ufersa.pw.oncotimize.domain.services.PlanejadorAgenda.Sugestao;
-import br.edu.ufersa.pw.oncotimize.domain.services.SolverFracionamento.TipoFrasco;
+import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento;
+import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Apresentacao;
+import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Catalogo;
+import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Dose;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -54,8 +58,8 @@ public class PreverSugestoesUseCase {
     public record Previa(UUID medicamentoId, LocalDate inicio, LocalDate fim, List<Sugestao> sugestoes, long tempoMs) {}
 
     /** Tudo que o planejador precisa: aplicações (móveis = AGENDADA e com dose), demanda fixa, frascos e dias fechados. */
-    public record Cenario(List<AplicacaoPlanejada> aplicacoes, Map<UUID, Map<LocalDate, List<Double>>> dosesFixas,
-                          Map<UUID, List<TipoFrasco>> tipos, Map<UUID, Set<LocalDate>> diasFechados) {}
+    public record Cenario(List<AplicacaoPlanejada> aplicacoes, Map<UUID, Map<LocalDate, List<Dose>>> dosesFixas,
+                          Map<UUID, Catalogo> tipos, Map<UUID, Set<LocalDate>> diasFechados) {}
 
     private final MedicamentoRepository medicamentoRepository;
     private final ProtocoloPacienteRepository protocoloRepository;
@@ -63,6 +67,7 @@ public class PreverSugestoesUseCase {
     private final FrascosRepository frascosRepository;
     private final OtimizacaoRepository otimizacaoRepository;
     private final SugestaoRemarcacaoRepository sugestaoRepository;
+    private final ModeloFracionamento modelo;
 
     public PreverSugestoesUseCase(
             MedicamentoRepository medicamentoRepository,
@@ -70,13 +75,20 @@ public class PreverSugestoesUseCase {
             PrescricaoRepository prescricaoRepository,
             FrascosRepository frascosRepository,
             OtimizacaoRepository otimizacaoRepository,
-            SugestaoRemarcacaoRepository sugestaoRepository) {
+            SugestaoRemarcacaoRepository sugestaoRepository,
+            ModeloFracionamento modelo) {
         this.medicamentoRepository = medicamentoRepository;
         this.protocoloRepository = protocoloRepository;
         this.prescricaoRepository = prescricaoRepository;
         this.frascosRepository = frascosRepository;
         this.otimizacaoRepository = otimizacaoRepository;
         this.sugestaoRepository = sugestaoRepository;
+        this.modelo = modelo;
+    }
+
+    /** O modelo ativo, que mede o custo de cada dia para a agenda. */
+    public ModeloFracionamento modelo() {
+        return modelo;
     }
 
     /** medicamentoId nulo = todos os medicamentos, num só planejamento (a aplicação do AC não é avaliada duas vezes). */
@@ -96,11 +108,11 @@ public class PreverSugestoesUseCase {
         List<AplicacaoPlanejada> aplicacoes = cenario.aplicacoes().stream()
                 .map(a -> new AplicacaoPlanejada(a.id(), a.protocoloId(), a.codigoProtocolo(), a.numero(), a.doses(),
                         a.data(), a.inicioJanela(), a.fimJanela(), a.intervaloMinimoDias(),
-                        a.movivel() && (medicamentoId == null || a.doses().containsKey(medicamentoId))))
+                        a.movivel() && (medicamentoId == null || a.doses().containsKey(medicamentoId)), a.horario()))
                 .toList();
 
         long t0 = System.nanoTime();
-        List<Sugestao> sugestoes = PlanejadorAgenda.planejar(aplicacoes, cenario.dosesFixas(), cenario.tipos(),
+        List<Sugestao> sugestoes = PlanejadorAgenda.planejar(modelo, aplicacoes, cenario.dosesFixas(), cenario.tipos(),
                 inicio, fim, LocalDate.now(), cenario.diasFechados());
         long tempoMs = (System.nanoTime() - t0) / 1_000_000;
         return new Previa(medicamentoId, inicio, fim, sugestoes, tempoMs);
@@ -150,20 +162,23 @@ public class PreverSugestoesUseCase {
                 aplicacoes.add(new AplicacaoPlanejada(a.getId(), protocolo.getId(), protocolo.getCodigoProtocolo(),
                         a.getNumero(), doses, a.getDataAgendada(), a.inicioJanela(), a.fimJanela(),
                         protocolo.getIntervaloMinimoDias(),
-                        a.getStatus() == StatusAplicacao.AGENDADA && !doses.isEmpty() && !voltaDeNaoApto.contains(a.getId())));
+                        a.getStatus() == StatusAplicacao.AGENDADA && !doses.isEmpty() && !voltaDeNaoApto.contains(a.getId()),
+                        a.getHorarioPrevisto()));
             }
         }
 
-        Map<UUID, Map<LocalDate, List<Double>>> legado = new HashMap<>();
-        Map<UUID, List<TipoFrasco>> tipos = new HashMap<>();
+        Map<UUID, Map<LocalDate, List<Dose>>> legado = new HashMap<>();
+        Map<UUID, Catalogo> tipos = new HashMap<>();
         Map<UUID, Set<LocalDate>> fechados = new HashMap<>();
         for (UUID med : medicamentos) {
             legado.put(med, prescricaoRepository.buscarLegadoNoPeriodo(med, inicio, fim, StatusPrescricao.APTO).stream()
                     .collect(Collectors.groupingBy(Prescricao::getDataPrescricao,
-                            Collectors.mapping(Prescricao::getDoseMg, Collectors.toList()))));
-            tipos.put(med, frascosRepository.findByMedicamentoId(med).stream()
-                    .map(f -> new TipoFrasco(f.getVolumeMg(), f.getCusto(), f.getQuantidadeEstoque()))
-                    .toList());
+                            Collectors.mapping(p -> Dose.semHorario(p.getDoseMg()), Collectors.toList()))));
+            List<Apresentacao> apresentacoes = frascosRepository.findByMedicamentoId(med).stream()
+                    .map(f -> new Apresentacao(f.getVolumeMg(), f.getCusto(), f.getQuantidadeEstoque()))
+                    .toList();
+            Double estabilidade = medicamentoRepository.findById(med).map(Medicamento::getEstabilidadeHoras).orElse(null);
+            tipos.put(med, new Catalogo(apresentacoes, estabilidade));
             fechados.put(med, new HashSet<>(
                     otimizacaoRepository.buscarDiasNoPeriodo(med, inicio, fim, StatusOtimizacao.CONFIRMADA)));
         }

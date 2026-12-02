@@ -8,6 +8,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -53,6 +54,10 @@ public class Aplicacao {
     /** Por que a data agendada saiu da prevista (como "Motivo de alteração" do Tasy). */
     @Column(name = "motivo_alteracao")
     private String motivoAlteracao;
+
+    /** Horário previsto da aplicação (opcional; usado por modelos que consideram o horário de cada dose). */
+    @Column(name = "horario_previsto")
+    private LocalTime horarioPrevisto;
 
     @Column(name = "dias_antes", nullable = false)
     private Integer diasAntes;
