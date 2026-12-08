@@ -20,7 +20,6 @@ import br.edu.ufersa.pw.oncotimize.domain.protocolo.StatusAplicacao;
 import br.edu.ufersa.pw.oncotimize.domain.services.PlanejadorAgenda;
 import br.edu.ufersa.pw.oncotimize.domain.services.PlanejadorAgenda.AplicacaoPlanejada;
 import br.edu.ufersa.pw.oncotimize.domain.services.PlanejadorAgenda.Sugestao;
-import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento;
 import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Apresentacao;
 import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Catalogo;
 import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Dose;
@@ -52,7 +51,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class PreverSugestoesUseCase {
 
-    /** Limita o tempo do solver: cada dia candidato é uma instância do modelo. */
+    /** Limita o tamanho do período planejado de uma vez. */
     public static final int MAX_DIAS = 62;
 
     public record Previa(UUID medicamentoId, LocalDate inicio, LocalDate fim, List<Sugestao> sugestoes, long tempoMs) {}
@@ -67,7 +66,6 @@ public class PreverSugestoesUseCase {
     private final FrascosRepository frascosRepository;
     private final OtimizacaoRepository otimizacaoRepository;
     private final SugestaoRemarcacaoRepository sugestaoRepository;
-    private final ModeloFracionamento modelo;
 
     public PreverSugestoesUseCase(
             MedicamentoRepository medicamentoRepository,
@@ -75,20 +73,13 @@ public class PreverSugestoesUseCase {
             PrescricaoRepository prescricaoRepository,
             FrascosRepository frascosRepository,
             OtimizacaoRepository otimizacaoRepository,
-            SugestaoRemarcacaoRepository sugestaoRepository,
-            ModeloFracionamento modelo) {
+            SugestaoRemarcacaoRepository sugestaoRepository) {
         this.medicamentoRepository = medicamentoRepository;
         this.protocoloRepository = protocoloRepository;
         this.prescricaoRepository = prescricaoRepository;
         this.frascosRepository = frascosRepository;
         this.otimizacaoRepository = otimizacaoRepository;
         this.sugestaoRepository = sugestaoRepository;
-        this.modelo = modelo;
-    }
-
-    /** O modelo ativo, que mede o custo de cada dia para a agenda. */
-    public ModeloFracionamento modelo() {
-        return modelo;
     }
 
     /** medicamentoId nulo = todos os medicamentos, num só planejamento (a aplicação do AC não é avaliada duas vezes). */
@@ -112,7 +103,7 @@ public class PreverSugestoesUseCase {
                 .toList();
 
         long t0 = System.nanoTime();
-        List<Sugestao> sugestoes = PlanejadorAgenda.planejar(modelo, aplicacoes, cenario.dosesFixas(), cenario.tipos(),
+        List<Sugestao> sugestoes = PlanejadorAgenda.planejar(aplicacoes, cenario.dosesFixas(), cenario.tipos(),
                 inicio, fim, LocalDate.now(), cenario.diasFechados());
         long tempoMs = (System.nanoTime() - t0) / 1_000_000;
         return new Previa(medicamentoId, inicio, fim, sugestoes, tempoMs);

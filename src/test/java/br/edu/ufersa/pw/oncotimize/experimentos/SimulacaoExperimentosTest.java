@@ -211,50 +211,53 @@ class SimulacaoExperimentosTest {
         int volume = Integer.getInteger("experimentos.volume", 135);
         int sementes = Integer.getInteger("experimentos.sementes", 30);
         try (PrintWriter csv = new PrintWriter(Files.newBufferedWriter(SAIDA.resolve("e2_agenda.csv")))) {
-            csv.println("modelo,volume,semente,janela,aplicacoes_semana,sugestoes,ms_planejador,nao_apto,aceite,aceitas,"
-                    + "custo_base_previsto,custo_previsto,ganho_previsto,custo_base_realizado,custo_realizado,ganho_realizado,"
-                    + "frascos_base_realizado,frascos_realizado");
+            csv.println("modelo,volume,semente,janela,aplicacoes_semana,sugestoes,ms_planejador,ganho_estimado_agenda,nao_apto,"
+                    + "aceite,aceitas,custo_base_previsto,custo_previsto,ganho_previsto,custo_base_realizado,custo_realizado,"
+                    + "ganho_realizado,frascos_base_realizado,frascos_realizado");
             for (int s = 0; s < sementes; s++) {
                 List<AplicacaoPlanejada> base = gerarAgenda(volume, new Random(SEMENTE * 31 + s), segunda);
-                for (ModeloFracionamento modelo : modelos) {
                 for (int janela : new int[] {1, 2}) {
+                    // A agenda planeja uma vez, sem modelo (estimativa própria); cada modelo só mede o resultado.
                     List<AplicacaoPlanejada> apl = comJanela(base, janela, segunda, sexta);
                     long t0 = System.nanoTime();
-                    List<Sugestao> sug = PlanejadorAgenda.planejar(modelo, apl, Map.of(), catalogos(), segunda, sexta,
+                    List<Sugestao> sug = PlanejadorAgenda.planejar(apl, Map.of(), catalogos(), segunda, sexta,
                             segunda.minusDays(1), fimDeSemanaFechado(segunda.minusDays(30), sexta.plusDays(30)));
                     double ms = (System.nanoTime() - t0) / 1e6;
+                    double estimado = sug.stream().mapToDouble(Sugestao::ganho).sum();
                     Map<UUID, LocalDate> movidas = new HashMap<>();
                     sug.forEach(x -> movidas.put(x.aplicacaoId(), x.destino()));
-                    double baseP = custoSemana(modelo, apl, Map.of(), Set.of(), segunda, sexta)[0];
-                    double comP = custoSemana(modelo, apl, movidas, Set.of(), segunda, sexta)[0];
                     long naSemana = apl.stream().filter(a -> !a.data().isBefore(segunda) && !a.data().isAfter(sexta)).count();
-                    for (double naoApto : new double[] {0.0, 0.10, 0.20}) {
-                        for (double aceite : new double[] {1.0, 0.5}) {
-                            // Números aleatórios comuns: os mesmos não aptos em todas as janelas e taxas de aceite da
-                            // semana (gerador por semana e taxa), e os aceites com um gerador próprio.
-                            Random rInaptos = new Random(SEMENTE * 97 + s * 1000L + Math.round(naoApto * 100));
-                            Set<UUID> inaptos = new HashSet<>();
-                            for (AplicacaoPlanejada a : base) {
-                                if (rInaptos.nextDouble() < naoApto) {
-                                    inaptos.add(a.id());
+                    for (ModeloFracionamento modelo : modelos) {
+                        double baseP = custoSemana(modelo, apl, Map.of(), Set.of(), segunda, sexta)[0];
+                        double comP = custoSemana(modelo, apl, movidas, Set.of(), segunda, sexta)[0];
+                        for (double naoApto : new double[] {0.0, 0.10, 0.20}) {
+                            for (double aceite : new double[] {1.0, 0.5}) {
+                                // Números aleatórios comuns: os mesmos não aptos em todas as janelas e taxas de aceite da
+                                // semana (gerador por semana e taxa), e os aceites com um gerador próprio.
+                                Random rInaptos = new Random(SEMENTE * 97 + s * 1000L + Math.round(naoApto * 100));
+                                Set<UUID> inaptos = new HashSet<>();
+                                for (AplicacaoPlanejada a : base) {
+                                    if (rInaptos.nextDouble() < naoApto) {
+                                        inaptos.add(a.id());
+                                    }
                                 }
-                            }
-                            Random rAceite = new Random(SEMENTE * 89 + s * 1000L + Math.round(aceite * 100));
-                            Map<UUID, LocalDate> aceitas = new HashMap<>();
-                            for (Sugestao x : sug) {
-                                if (rAceite.nextDouble() < aceite) {
-                                    aceitas.put(x.aplicacaoId(), x.destino());
+                                Random rAceite = new Random(SEMENTE * 89 + s * 1000L + Math.round(aceite * 100));
+                                Map<UUID, LocalDate> aceitas = new HashMap<>();
+                                for (Sugestao x : sug) {
+                                    if (rAceite.nextDouble() < aceite) {
+                                        aceitas.put(x.aplicacaoId(), x.destino());
+                                    }
                                 }
+                                double[] baseR = custoSemana(modelo, apl, Map.of(), inaptos, segunda, sexta);
+                                double[] comR = custoSemana(modelo, apl, aceitas, inaptos, segunda, sexta);
+                                csv.printf(Locale.ROOT, "%s,%d,%d,%d,%d,%d,%.0f,%.2f,%.2f,%.1f,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.0f,%.0f%n",
+                                        modelo.nome(), volume, s, janela, naSemana, sug.size(), ms, estimado, naoApto, aceite,
+                                        aceitas.size(), baseP, comP, baseP - comP, baseR[0], comR[0], baseR[0] - comR[0],
+                                        baseR[1], comR[1]);
                             }
-                            double[] baseR = custoSemana(modelo, apl, Map.of(), inaptos, segunda, sexta);
-                            double[] comR = custoSemana(modelo, apl, aceitas, inaptos, segunda, sexta);
-                            csv.printf(Locale.ROOT, "%s,%d,%d,%d,%d,%d,%.0f,%.2f,%.1f,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.0f,%.0f%n",
-                                    modelo.nome(), volume, s, janela, naSemana, sug.size(), ms, naoApto, aceite, aceitas.size(),
-                                    baseP, comP, baseP - comP, baseR[0], comR[0], baseR[0] - comR[0], baseR[1], comR[1]);
                         }
                     }
                     csv.flush();
-                }
                 }
             }
         }

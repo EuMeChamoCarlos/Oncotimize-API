@@ -5,14 +5,10 @@ import static org.assertj.core.api.Assertions.within;
 
 import br.edu.ufersa.pw.oncotimize.domain.services.PlanejadorAgenda.AplicacaoPlanejada;
 import br.edu.ufersa.pw.oncotimize.domain.services.PlanejadorAgenda.Sugestao;
-import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.LinhaDeBase;
-import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento;
 import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Apresentacao;
 import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Catalogo;
 import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Dose;
-import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Instancia;
-import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Plano;
-import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloGe;
+import java.time.LocalTime;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -25,24 +21,10 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
 /**
- * A heurística não depende do modelo: aqui ela roda com um modelo de teste simples (o dia compra os frascos inteiros
- * que cobrem a soma das doses, com o menor custo), para que os ganhos se confiram à mão. Os números de cada modelo
- * real ficam nos testes de {@code fracionamento}.
+ * A agenda não roda os modelos de otimização: compara os dias pela própria estimativa (o dia compra os frascos
+ * inteiros que cobrem a soma das doses, com o menor custo), e os ganhos se conferem à mão.
  */
 class PlanejadorAgendaTest {
-
-    private static final ModeloFracionamento FRASCOS_INTEIROS = new ModeloFracionamento() {
-        @Override
-        public String nome() {
-            return "teste";
-        }
-
-        @Override
-        public Plano resolver(Instancia i) {
-            double custo = LinhaDeBase.semCompartilhar(List.of(i.demandaMg()), i.apresentacoes());
-            return new Plano(custo, 0, true, List.of(), List.of());
-        }
-    };
 
     private static final UUID PAC = UUID.randomUUID();
     private static final UUID CICLO = UUID.randomUUID();
@@ -106,19 +88,12 @@ class PlanejadorAgendaTest {
     private static List<Sugestao> planejar(List<AplicacaoPlanejada> aplicacoes, Map<UUID, Map<LocalDate, List<Double>>> fixas,
                                            Map<UUID, List<Apresentacao>> tipos, LocalDate inicio, LocalDate fim,
                                            LocalDate hoje, Map<UUID, Set<LocalDate>> fechados) {
-        return planejar(FRASCOS_INTEIROS, aplicacoes, fixas, tipos, inicio, fim, hoje, fechados);
-    }
-
-    private static List<Sugestao> planejar(ModeloFracionamento modelo, List<AplicacaoPlanejada> aplicacoes,
-                                           Map<UUID, Map<LocalDate, List<Double>>> fixas,
-                                           Map<UUID, List<Apresentacao>> tipos, LocalDate inicio, LocalDate fim,
-                                           LocalDate hoje, Map<UUID, Set<LocalDate>> fechados) {
         Map<UUID, Map<LocalDate, List<Dose>>> dosesFixas = new HashMap<>();
         fixas.forEach((med, porDia) -> dosesFixas.put(med, porDia.entrySet().stream().collect(Collectors.toMap(
                 Map.Entry::getKey, e -> e.getValue().stream().map(Dose::semHorario).toList()))));
         Map<UUID, Catalogo> catalogos = new HashMap<>();
         tipos.forEach((med, t) -> catalogos.put(med, new Catalogo(t, null)));
-        List<Sugestao> sugestoes = PlanejadorAgenda.planejar(modelo, aplicacoes, dosesFixas, catalogos, inicio, fim, hoje, fechados);
+        List<Sugestao> sugestoes = PlanejadorAgenda.planejar(aplicacoes, dosesFixas, catalogos, inicio, fim, hoje, fechados);
         assertThat(sugestoes).allSatisfy(s -> assertThat(s.ganho()).isPositive());
         assertThat(sugestoes).extracting(Sugestao::aplicacaoId).doesNotHaveDuplicates();
         return sugestoes;
@@ -222,13 +197,22 @@ class PlanejadorAgendaTest {
     }
 
     /**
-     * Com o modelo de Gê o custo é o da fração usada: com estoque à vontade, cada mg sai pelo frasco mais barato por mg,
-     * e o custo do dia é a soma do de cada paciente. Mover alguém não muda o total, e a agenda não sugere nada.
+     * A estimativa usa só as doses: o horário fica para o modelo. Com o grupo de 27/10 pela manhã e o paciente isolado
+     * à noite, a agenda sugere o mesmo movimento, com o mesmo ganho.
      */
     @Test
-    void comOModeloDeGeAAgendaNaoTemGanho() {
-        assertThat(planejar(new ModeloGe(), juntar(grupo27(), protocolo10(1, 19)), Map.of(), Map.of(PAC, PACLITAXEL),
-                D26, FIM, HOJE, Map.of())).isEmpty();
+    void horarioNaoMudaAEstimativa() {
+        List<AplicacaoPlanejada> manha = grupo27().stream().map(a -> new AplicacaoPlanejada(a.id(), a.protocoloId(),
+                a.codigoProtocolo(), a.numero(), a.doses(), a.data(), a.inicioJanela(), a.fimJanela(),
+                a.intervaloMinimoDias(), a.movivel(), LocalTime.of(7, 0))).toList();
+        List<AplicacaoPlanejada> noite = protocolo10(1, 19).stream().map(a -> new AplicacaoPlanejada(a.id(), a.protocoloId(),
+                a.codigoProtocolo(), a.numero(), a.doses(), a.data(), a.inicioJanela(), a.fimJanela(),
+                a.intervaloMinimoDias(), a.movivel(), LocalTime.of(18, 45))).toList();
+
+        List<Sugestao> s = planejar(juntar(manha, noite), Map.of(), PACLITAXEL, D26, FIM, Set.of());
+
+        assertThat(s).hasSize(1);
+        assertThat(s.get(0).ganho()).isCloseTo(45, within(1e-6));
     }
 
     /** Hoje é 27/10: a aplicação de 26/10 já passou e não se move; nada vai para antes de hoje. */

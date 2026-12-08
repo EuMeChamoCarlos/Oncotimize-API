@@ -121,7 +121,7 @@ public class SugerirRemarcacaoNaoAptoUseCase {
                 aplicacao.getProtocolo().getCodigoProtocolo(), aplicacao.getNumero(), doses, aplicacao.getDataAgendada(),
                 dataMinima, ate, aplicacao.getProtocolo().getIntervaloMinimoDias(), true, aplicacao.getHorarioPrevisto());
 
-        Sugestao melhor = PlanejadorAgenda.melhorDia(preverSugestoes.modelo(), alvo, outras, cenario.dosesFixas(), cenario.tipos(),
+        Sugestao melhor = PlanejadorAgenda.melhorDia(alvo, outras, cenario.dosesFixas(), cenario.tipos(),
                         dataMinima, ate, LocalDate.now(), cenario.diasFechados())
                 .orElseThrow(() -> new SemDiaDeRetornoException(aplicacaoId,
                         "nenhum dia possível entre " + dataMinima + " e " + ate

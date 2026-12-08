@@ -40,10 +40,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Integração com o Postgres local. Paciente não apto em 03/03/2031 (Paclitaxel 175 mg) pode voltar a partir de
- * 10/03; em 12/03 há outro paciente de 225 mg. Frascos 300 mg US$ 190 e 100 mg US$ 70, 30 mg US$ 25. Modelo
- * ativo: Silva (padrão), sem horário nem estabilidade. Sozinho, 175 mg custa US$ 140 (um 100 inteiro + resto de 75
- * num 100); 225 mg custa 165 (dois 100 inteiros + resto de 25 num 30). Juntos, os restos 75 + 25 dividem um 100:
- * o dia passa de 165 para 280, custo marginal 115, economia 25. @Transactional desfaz tudo; datas em 2031 e códigos 9999.
+ * 10/03; em 12/03 há outro paciente de 225 mg. Frascos 300 mg US$ 190 e 100 mg US$ 70, 30 mg US$ 25. A agenda usa a
+ * estimativa própria (frascos inteiros de menor custo para a soma das doses do dia), sem os modelos: 175 mg sozinho
+ * custa 140 (dois de 100); 225 mg, 165 (100 + 100 + 30); juntos, 400 mg custam 260 (300 + 100). O dia passa de 165
+ * para 260, custo adicional 95, economia 140 − 95 = 45. @Transactional desfaz tudo; datas em 2031 e códigos 9999.
  */
 @SpringBootTest
 @Transactional
@@ -89,7 +89,7 @@ class FluxoRemarcacaoTest {
         assertThat(s.getTipo()).isEqualTo(SugestaoRemarcacao.Tipo.NAO_APTO);
         assertThat(s.getDataOrigem()).isEqualTo(ORIGEM);
         assertThat(s.getDataDestino()).isEqualTo(GRUPO);
-        assertThat(s.getEconomiaEstimada().doubleValue()).isCloseTo(25, within(1e-6));
+        assertThat(s.getEconomiaEstimada().doubleValue()).isCloseTo(45, within(1e-6));
         assertThat(naoApto.getDataAgendada()).isEqualTo(ORIGEM);
 
         aceitarSugestao.executar(s.getId(), "enfermeira@teste", null);
@@ -113,7 +113,7 @@ class FluxoRemarcacaoTest {
         frascosRepository.save(new Frascos(outro, 300.0, 190.0, 20, null));
         frascosRepository.save(new Frascos(outro, 100.0, 70.0, 20, null));
         frascosRepository.save(new Frascos(outro, 30.0, 25.0, 20, null));
-        // X (175 mg) tem janela de ±2 dias; Y (225 mg) fica em 03/03. Separados custam 140 + 165 = 305; juntos, 280.
+        // X (175 mg) tem janela de ±2 dias; Y (225 mg) fica em 03/03. Separados custam 140 + 165 = 305; juntos, 260.
         // Sem a trava, a agenda levaria X de volta a 03/03, o dia em que ele estava inapto.
         Aplicacao x = protocoloRepository.save(ProtocoloPaciente.novo("PTC9999-000046", "TAX", null, ORIGEM, 1, 21, 0, 2, 2,
                 List.of(new MedicamentoNovo(outro, 175.0, "IV", "D1")))).getAplicacoes().get(0);

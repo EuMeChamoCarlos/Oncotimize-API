@@ -1,9 +1,8 @@
 package br.edu.ufersa.pw.oncotimize.domain.services;
 
-import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento;
+import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.LinhaDeBase;
 import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Catalogo;
 import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Dose;
-import br.edu.ufersa.pw.oncotimize.domain.services.fracionamento.ModeloFracionamento.Instancia;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
@@ -21,9 +20,14 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Agenda: heurística gulosa que sugere remarcar aplicações para dias em que dividam frascos com outras.
  * A aplicação se move inteira: no AC, doxorrubicina e ciclofosfamida mudam de data juntas, e o ganho é a
- * soma do ganho de cada medicamento, cada um com seus frascos e com os outros pacientes do dia. Mede o
- * custo com o {@link ModeloFracionamento} recebido (qualquer modelo serve: a heurística só compara custos) e só
- * simula: nenhuma data real muda aqui. Lógica pura.
+ * soma do ganho de cada medicamento, cada um com seus frascos e com os outros pacientes do dia. Só simula:
+ * nenhuma data real muda aqui. Lógica pura.
+ *
+ * <p>A agenda não roda os modelos de otimização: compara os dias por uma estimativa própria, o custo dos frascos
+ * inteiros que cobrem a soma das doses do medicamento no dia (a combinação mais barata). Ela só usa o número de
+ * pacientes de cada medicamento e as doses; o horário e a estabilidade ficam para o modelo, que recebe depois os
+ * pacientes de cada dia. A estimativa ignora o horário: no modelo de Silva, dois pacientes distantes no dia podem
+ * não dividir frasco, e o ganho medido pode ser menor que o estimado.
  *
  * <p>Limitações conhecidas (documentar no artigo): estoque avaliado por dia, sem consumo entre dias do
  * período; busca local sem garantia de ótimo global; cada aplicação move no máximo uma vez.
@@ -48,10 +52,9 @@ public final class PlanejadorAgenda {
     public record Sugestao(UUID aplicacaoId, String codigoProtocolo, int numero,
                            LocalDate origem, LocalDate destino, double ganho) {}
 
-    private record Chave(UUID medicamentoId, List<Dose> doses) {}
+    /** A estimativa só depende da soma das doses do medicamento no dia. */
+    private record Chave(UUID medicamentoId, double demandaMg) {}
 
-    private static final Comparator<Dose> ORDEM = Comparator.comparingDouble(Dose::doseMg)
-            .thenComparing(Dose::horario, Comparator.nullsFirst(Comparator.naturalOrder()));
     private static final Catalogo SEM_FRASCOS = new Catalogo(List.of(), null);
 
     private static final double EPS = 1e-2;  // ganho mínimo: um centavo
@@ -60,12 +63,11 @@ public final class PlanejadorAgenda {
 
     /**
      * @param dosesFixas   demanda que não se move, por medicamento e dia (ex: prescrições do legado)
-     * @param modelo       modelo de otimização que mede o custo de cada dia
-     * @param tipos        frascos (e estabilidade) de cada medicamento
+     * @param tipos        frascos de cada medicamento
      * @param hoje         nada se move de um dia passado nem para um dia passado
      * @param diasFechados dias com preparo já confirmado, por medicamento: nunca recebem paciente
      */
-    public static List<Sugestao> planejar(ModeloFracionamento modelo, List<AplicacaoPlanejada> aplicacoes,
+    public static List<Sugestao> planejar(List<AplicacaoPlanejada> aplicacoes,
                                           Map<UUID, Map<LocalDate, List<Dose>>> dosesFixas,
                                           Map<UUID, Catalogo> tipos, LocalDate inicio, LocalDate fim,
                                           LocalDate hoje, Map<UUID, Set<LocalDate>> diasFechados) {
@@ -102,8 +104,8 @@ public final class PlanejadorAgenda {
                     }
                 }
             }
-            // Cada instância do modelo é independente: os ganhos da rodada saem em paralelo, na ordem dos movimentos,
-            // e a escolha abaixo segue sequencial (o resultado não depende do paralelismo).
+            // Os ganhos da rodada saem em paralelo, na ordem dos movimentos, e a escolha abaixo segue sequencial
+            // (o resultado não depende do paralelismo).
             List<Double> ganhos = movimentos.parallelStream().map(m -> {
                 AplicacaoPlanejada a = porId.get(m.aplicacaoId());
                 double ganho = 0;
@@ -115,8 +117,8 @@ public final class PlanejadorAgenda {
                     List<Dose> noDestino = doses(med, m.destino(), aplicacoes, data, dosesFixas);
                     List<Dose> destinoCom = new ArrayList<>(noDestino);
                     destinoCom.add(a.dose(med));
-                    ganho += custo(modelo, med, naOrigem, frascos, cache) + custo(modelo, med, noDestino, frascos, cache)
-                            - custo(modelo, med, origemSem, frascos, cache) - custo(modelo, med, destinoCom, frascos, cache);
+                    ganho += custo(med, naOrigem, frascos, cache) + custo(med, noDestino, frascos, cache)
+                            - custo(med, origemSem, frascos, cache) - custo(med, destinoCom, frascos, cache);
                 }
                 return ganho;
             }).toList();
@@ -143,7 +145,7 @@ public final class PlanejadorAgenda {
      * dos mesmos medicamentos. Sem janela (o critério é clínico); respeita intervalo mínimo, dias fechados e hoje.
      * Em empate, o mais cedo. ganho = custo da aplicação sozinha − custo marginal no dia escolhido.
      */
-    public static Optional<Sugestao> melhorDia(ModeloFracionamento modelo, AplicacaoPlanejada alvo,
+    public static Optional<Sugestao> melhorDia(AplicacaoPlanejada alvo,
                                                List<AplicacaoPlanejada> outras,
                                                Map<UUID, Map<LocalDate, List<Dose>>> dosesFixas,
                                                Map<UUID, Catalogo> tipos, LocalDate de, LocalDate ate,
@@ -167,8 +169,8 @@ public final class PlanejadorAgenda {
                 List<Dose> doDia = doses(med, dia, outras, data, dosesFixas);
                 List<Dose> com = new ArrayList<>(doDia);
                 com.add(alvo.dose(med));
-                marginal += custo(modelo, med, com, frascos, cache) - custo(modelo, med, doDia, frascos, cache);
-                sozinha += custo(modelo, med, List.of(alvo.dose(med)), frascos, cache);
+                marginal += custo(med, com, frascos, cache) - custo(med, doDia, frascos, cache);
+                sozinha += custo(med, List.of(alvo.dose(med)), frascos, cache);
             }
             if (Double.isFinite(marginal) && marginal < menorMarginal - EPS) {
                 menorMarginal = marginal;
@@ -206,25 +208,22 @@ public final class PlanejadorAgenda {
         return doses;
     }
 
-    /** Custo ótimo do medicamento no dia; dia sem estoque para a demanda vale infinito. Cache por conjunto de doses. */
-    private static double custo(ModeloFracionamento modelo, UUID med, List<Dose> doses, Catalogo tipos,
-                                Map<Chave, Double> cache) {
+    /**
+     * Estimativa da agenda para o medicamento no dia: custo da combinação mais barata de frascos inteiros que cobre a
+     * soma das doses, como se a sobra de um preparo servisse ao seguinte. Dia sem estoque para a demanda vale infinito.
+     */
+    private static double custo(UUID med, List<Dose> doses, Catalogo tipos, Map<Chave, Double> cache) {
         if (doses.isEmpty()) {
             return 0;
         }
-        Chave chave = new Chave(med, doses.stream().sorted(ORDEM).toList());
-        Double conhecido = cache.get(chave);
-        if (conhecido != null) {
-            return conhecido;
-        }
-        double valor;
-        try {
-            valor = modelo.resolver(new Instancia(chave.doses(), tipos)).custoTotal();
-        } catch (IllegalArgumentException | IllegalStateException semSolucao) {
-            valor = Double.POSITIVE_INFINITY;
-        }
-        cache.put(chave, valor);
-        return valor;
+        double demanda = doses.stream().mapToDouble(Dose::doseMg).sum();
+        return cache.computeIfAbsent(new Chave(med, demanda), c -> {
+            try {
+                return LinhaDeBase.semCompartilhar(List.of(demanda), tipos.apresentacoes());
+            } catch (IllegalStateException semEstoque) {
+                return Double.POSITIVE_INFINITY;
+            }
+        });
     }
 
     private static LocalDate max(LocalDate a, LocalDate b) {
