@@ -1,5 +1,5 @@
 -- =====================================================================
--- oncotimizeAPI - seed da SIMULAÇÃO (só profile dev; roda depois de afterMigrate__seed_sintetico.sql)
+-- agenda-oncologica-api - seed da SIMULAÇÃO (só profile dev; roda depois de afterMigrate__seed_sintetico.sql)
 -- GERADO por SimulacaoExperimentosTest#gerarSeedDaSimulacao (semente fixa): não editar à mão.
 -- Uma semana com o volume típico da LMECC (135 preparos por dia útil, informado pela farmácia),
 -- de 12 a 16/04/2027, com aplicações de 4 semanas antes a 4 depois (vizinhas para a agenda).

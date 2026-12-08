@@ -1,5 +1,5 @@
 -- =====================================================================
--- oncotimizeAPI - seed sintético (só profile dev; callback afterMigrate)
+-- agenda-oncologica-api - seed sintético (só profile dev; callback afterMigrate)
 -- Idempotente: só insere o que falta; nunca sobrescreve dado existente.
 --
 -- Fontes:
@@ -198,15 +198,15 @@ ON CONFLICT DO NOTHING;
 
 -- Admin de desenvolvimento (FICTÍCIO). Desde 17/11 só ADMIN cadastra usuário, então um banco novo
 -- precisa de um primeiro admin para usar a API.
---   login: admin@oncotimize.test   senha: admin-dev-oncotimize   (hash BCrypt abaixo, custo 10)
+--   login: admin@agenda.test   senha: admin-dev-agenda   (hash BCrypt abaixo, custo 10)
 -- Credencial de teste, só do profile dev: nunca subir o profile dev contra um banco real.
 INSERT INTO auths (username, password)
-VALUES ('admin@oncotimize.test', '$2a$10$Ehawdr69fAezUpkmfOnYEeJB2eslvfdW3UpwK2/6UoktnSYsH6pZK')
+VALUES ('admin@agenda.test', '$2a$10$x9cSc9NDn/D9V25Lc3G8DODu2mh00DD1C1RkPADbY5GLHP.xNB.nq')
 ON CONFLICT (username) DO NOTHING;
 
 WITH a AS (
     SELECT au.id FROM auths au
-    WHERE au.username = 'admin@oncotimize.test'
+    WHERE au.username = 'admin@agenda.test'
       AND NOT EXISTS (SELECT 1 FROM users u WHERE u.auth_id = au.id)
 ), p AS (
     INSERT INTO profiles (name) SELECT 'Administrador (dev)' FROM a RETURNING id
