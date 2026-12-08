@@ -17,9 +17,9 @@ RUN mvn -q -B package -DskipTests
 # ========================================================
 FROM eclipse-temurin:21-jre-jammy
 WORKDIR /app
-RUN useradd --system --create-home oncotimize
+RUN useradd --system --create-home agenda
 COPY --from=build /app/target/*.jar app.jar
-USER oncotimize
+USER agenda
 # Datas e horários (confirmadaEm, "hoje") no fuso do Brasil, não em UTC.
 ENV TZ=America/Sao_Paulo
 EXPOSE 8080
